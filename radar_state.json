@@ -1,10 +1,5 @@
 {
   "atc": {
-    "LHBP_APP": {
-      "name": "András Tisza",
-      "freq": "122.980",
-      "cid": "1700880"
-    },
     "LHCC_CTR": {
       "name": "Gergely Csernák",
       "freq": "120.380",
