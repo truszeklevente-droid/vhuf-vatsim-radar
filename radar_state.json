@@ -1,16 +1,5 @@
 {
-  "atc": {
-    "LHCC_CTR": {
-      "name": "Gergely Csernák",
-      "freq": "120.380",
-      "cid": "904331"
-    },
-    "LHBP_TWR": {
-      "name": "Istvan Szimon",
-      "freq": "118.715",
-      "cid": "1462165"
-    }
-  },
+  "atc": {},
   "pilots": {},
   "status_message_id": "1574526819330166797"
 }
