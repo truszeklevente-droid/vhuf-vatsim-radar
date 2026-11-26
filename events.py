@@ -1,105 +1,162 @@
 import json
 import os
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-WEBHOOK_URL = os.environ.get("DISCORD_EVENTS_WEBHOOK_URL", "")
-EVENTS_API_URL = "https://my.vatsim.net/api/v2/events/latest"
+WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+VATSIM_EVENTS_URL = "https://my.vatsim.net/api/v2/events/latest"
 STATE_FILE = "events_state.json"
 
-HU_KEYWORDS = ("lhbp", "lhke", "lhpa", "lhsk", "lhcc", "lhdc", "lhpr", "hungary", "budapest", "vacchun")
-MIL_KEYWORDS = ("military", "air force", "nato", "fighter", "scramble", "tactical", "airshow")
+# Mely repterekhez/légterekhez kötődő eseményeket figyelje (pl. magyar LH légterek + vSOA)
+# Ha az összes globális VATSIM eventet látni szeretnéd, hagyd üresen: WATCHED_AIRPORT_PREFIXES = ()
+WATCHED_AIRPORT_PREFIXES = ("LH",)
+WATCHED_KEYWORDS = ("HUNGARY", "BUDAPEST", "VSOA", "MILITARY", "NATO")
 
 
-def load_notified():
+def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return set(json.load(f).get("notified_ids", []))
+                return json.load(f)
         except Exception:
             pass
-    return set()
+    return {"message_id": None, "last_event_end": None}
 
 
-def save_notified(notified_ids):
+def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"notified_ids": sorted(list(notified_ids))}, f, indent=2)
+        json.dump(state, f, ensure_ascii=False, indent=2)
 
 
-def is_relevant_event(ev):
-    text_blob = " ".join(
-        [
-            str(ev.get("name", "")),
-            str(ev.get("short_description", "")),
-            str(ev.get("description", "")),
-            " ".join(a.get("icao", "") for a in ev.get("airports", [])),
-        ]
-    ).lower()
-
-    if any(k in text_blob for k in HU_KEYWORDS):
-        return "🇭🇺 VACCHUN / Magyar Légtér Esemény"
-    if any(k in text_blob for k in MIL_KEYWORDS):
-        return "🎖️ Nemzetközi Katonai / Légierős Event"
-    return None
+def parse_iso(dt_str):
+    return datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
 
 
-def format_utc(iso_str):
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-        return dt.strftime("%Y.%m.%d. %H:%MZ")
-    except Exception:
-        return iso_str
+def is_relevant_event(event):
+    if not WATCHED_AIRPORT_PREFIXES and not WATCHED_KEYWORDS:
+        return True
+
+    airports = [a.get("icao", "").upper() for a in event.get("airports", [])]
+    if any(icao.startswith(WATCHED_AIRPORT_PREFIXES) for icao in airports):
+        return True
+
+    text = f"{event.get('name', '')} {event.get('short_description', '')}".upper()
+    return any(kw in text for kw in WATCHED_KEYWORDS)
+
+
+def fetch_upcoming_week_events(now):
+    resp = requests.get(VATSIM_EVENTS_URL, timeout=15)
+    resp.raise_for_status()
+    raw_events = resp.json().get("data", [])
+
+    one_week_later = now + timedelta(days=7)
+    filtered = []
+
+    for ev in raw_events:
+        try:
+            start_dt = parse_iso(ev["start_time"])
+            end_dt = parse_iso(ev["end_time"])
+        except Exception:
+            continue
+
+        # Csak a még nem lejárt, és legfeljebb 7 napon belül kezdődő események
+        if end_dt <= now or start_dt > one_week_later:
+            continue
+
+        if not is_relevant_event(ev):
+            continue
+
+        ev["_start_dt"] = start_dt
+        ev["_end_dt"] = end_dt
+        filtered.append(ev)
+
+    filtered.sort(key=lambda x: x["_start_dt"])
+    return filtered
+
+
+def build_embed(events, now):
+    end_range = (now + timedelta(days=7)).strftime("%Y.%m.%d.")
+    start_range = now.strftime("%Y.%m.%d.")
+
+    fields = []
+    for ev in events[:15]:
+        start_ts = int(ev["_start_dt"].timestamp())
+        end_ts = int(ev["_end_dt"].timestamp())
+        airports = ", ".join(a.get("icao", "") for a in ev.get("airports", []) if a.get("icao"))
+        airport_str = f" • Repterek: `{airports}`" if airports else ""
+        link = ev.get("link", "")
+        link_str = f" • [Részletek]({link})" if link else ""
+
+        fields.append(
+            {
+                "name": f"🗓️ {ev.get('name', 'VATSIM Esemény')}",
+                "value": f"🕒 <t:{start_ts}:F> – <t:{end_ts}:t> (<t:{start_ts}:R>){airport_str}{link_str}",
+                "inline": False,
+            }
+        )
+
+    return {
+        "title": f"📅 KÖZELGŐ VATSIM ESEMÉNYEK ({start_range} – {end_range})",
+        "description": "Az elkövetkező 7 nap releváns eseményei. Új lista az utolsó esemény lejárta után érkezik.",
+        "color": 0x3498DB,
+        "fields": fields,
+        "timestamp": now.isoformat(),
+        "footer": {"text": "vHUF Operations • 7 napos eseményfigyelő"},
+    }
 
 
 def run_events():
     if not WEBHOOK_URL:
-        print("HIBA: Hiányzik a DISCORD_EVENTS_WEBHOOK_URL!")
+        print("HIBA: Hiányzik a DISCORD_WEBHOOK_URL!")
         return
 
-    notified = load_notified()
-    resp = requests.get(EVENTS_API_URL, timeout=15)
+    now = datetime.now(timezone.utc)
+    state = load_state()
+    msg_id = state.get("message_id")
+    last_end_str = state.get("last_event_end")
+
+    last_end_dt = None
+    if last_end_str:
+        try:
+            last_end_dt = parse_iso(last_end_str)
+        except Exception:
+            last_end_dt = None
+
+    events = fetch_upcoming_week_events(now)
+
+    # Ellenőrzés: lejárt-e már a korábban beküldött lista utolsó eseménye?
+    batch_expired = (last_end_dt is None) or (now >= last_end_dt)
+
+    if not batch_expired:
+        # Még tart vagy hátravan esemény az előző listából -> NEM küldünk új üzenetet, csak frissítjük a meglévőt
+        if events and msg_id:
+            payload = {"embeds": [build_embed(events, now)]}
+            resp = requests.patch(f"{WEBHOOK_URL}/messages/{msg_id}", json=payload, timeout=10)
+            if resp.status_code == 200:
+                print("A korábbi lista még nem járt le: meglévő üzenet frissítve.")
+                return
+        print("A korábbi lista még nem járt le, nincs teendő.")
+        return
+
+    # Ha ide jutunk, az előző lista utolsó eseménye is lejárt!
+    if not events:
+        print("Az előző lista lejárt, de a következő 7 napban nincs új esemény.")
+        save_state({"message_id": None, "last_event_end": None})
+        return
+
+    # Új 7 napos lista beküldése új üzenetként
+    payload = {"embeds": [build_embed(events, now)]}
+    resp = requests.post(f"{WEBHOOK_URL}?wait=true", json=payload, timeout=10)
     resp.raise_for_status()
-    events = resp.json().get("data", [])
 
-    new_count = 0
-    for ev in events:
-        ev_id = ev.get("id")
-        if not ev_id or ev_id in notified:
-            continue
+    new_msg_id = resp.json().get("id")
+    new_last_end = max(ev["_end_dt"] for ev in events).isoformat()
 
-        category_label = is_relevant_event(ev)
-        if not category_label:
-            continue
-
-        airports = ", ".join(a.get("icao", "") for a in ev.get("airports", [])) or "Nincs megadva"
-        start_str = format_utc(ev.get("start_time", ""))
-        end_str = format_utc(ev.get("end_time", ""))
-        link = ev.get("link") or f"https://my.vatsim.net/events/{ev_id}"
-        desc = (ev.get("short_description") or ev.get("description") or "")[:350]
-
-        embed = {
-            "title": f"📅 {ev.get('name', 'VATSIM Event')}",
-            "url": link,
-            "description": f"**{category_label}**\n\n{desc}",
-            "color": 0xE67E22,
-            "fields": [
-                {"name": "🕒 Kezdés (UTC)", "value": start_str, "inline": True},
-                {"name": "🏁 Vége (UTC)", "value": end_str, "inline": True},
-                {"name": "🛫 Érintett repterek", "value": airports, "inline": False},
-            ],
-            "footer": {"text": "vHUF Operations • VATSIM Event Figyelő"},
-        }
-        if ev.get("banner"):
-            embed["image"] = {"url": ev["banner"]}
-
-        r = requests.post(WEBHOOK_URL, json={"embeds": [embed]}, timeout=10)
-        r.raise_for_status()
-        notified.add(ev_id)
-        new_count += 1
-        print(f"[+] Új event kiküldve: {ev.get('name')}")
-
-    save_notified(notified)
-    print(f"Event ellenőrzés kész ({new_count} új esemény).")
+    save_state({
+        "message_id": new_msg_id,
+        "last_event_end": new_last_end,
+    })
+    print(f"Új 7 napos eseménylista beküldve ({len(events)} esemény). Lejárat: {new_last_end}")
 
 
 if __name__ == "__main__":
