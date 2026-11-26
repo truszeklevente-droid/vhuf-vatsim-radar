@@ -15,6 +15,17 @@ BASES = [
     ("LHBP", "Budapest Liszt Ferenc"),
 ]
 
+# NATO színkódok: (rangsor_súly, címke, Discord_hex_szín)
+NATO_LEVELS = {
+    "BLUE":   (0, "🔵 BLUE (VFR korlátozás nélkül)", 0x3498DB),
+    "WHITE":  (1, "⚪ WHITE", 0xECF0F1),
+    "GREEN":  (2, "🟢 GREEN", 0x2ECC71),
+    "YELLOW": (3, "🟡 YELLOW", 0xF1C40F),
+    "AMBER":  (4, "🟠 AMBER", 0xE67E22),
+    "RED":    (5, "🔴 RED (Minima alatt)", 0xE74C3C),
+    "NA":     (-1, "⚫ N/A", 0x95A5A6),
+}
+
 
 def load_message_id():
     if os.path.exists(STATE_FILE):
@@ -41,6 +52,43 @@ def get_metars():
         if line:
             metar_map[line.split()[0]] = line
     return metar_map
+
+
+def evaluate_nato_state(raw_metar):
+    """Visszaadja a NATO színkód kulcsát (BLUE..RED) és a rövid részleteket."""
+    if not raw_metar or "Nincs elérhető" in raw_metar:
+        return "NA", "Nincs adat"
+
+    if "CAVOK" in raw_metar:
+        return "BLUE", "CAVOK"
+
+    # Látástávolság (méterben a széladat után)
+    vis_m = 9999
+    vis_match = re.search(r"(?:KT|MPS)\s+(?:\d{3}V\d{3}\s+)?(\d{4})\b", raw_metar)
+    if vis_match:
+        vis_m = int(vis_match.group(1))
+
+    # Legalacsonyabb BKN / OVC / VV felhőalap (lábban)
+    ceiling_ft = 99999
+    cloud_matches = re.findall(r"\b(?:BKN|OVC|VV)(\d{3})\b", raw_metar)
+    if cloud_matches:
+        ceiling_ft = min(int(c) * 100 for c in cloud_matches)
+
+    vis_txt = "10+ km" if vis_m >= 9999 else f"{vis_m} m"
+    cig_txt = "Nincs BKN/OVC" if ceiling_ft >= 99999 else f"{ceiling_ft} ft"
+    details = f"Látás: {vis_txt} • Felhőalap: {cig_txt}"
+
+    if vis_m >= 8000 and ceiling_ft >= 2500:
+        return "BLUE", details
+    if vis_m >= 5000 and ceiling_ft >= 1500:
+        return "WHITE", details
+    if vis_m >= 3700 and ceiling_ft >= 700:
+        return "GREEN", details
+    if vis_m >= 1600 and ceiling_ft >= 300:
+        return "YELLOW", details
+    if vis_m >= 800 and ceiling_ft >= 200:
+        return "AMBER", details
+    return "RED", details
 
 
 def calc_sun_times_utc(lat=46.9175, lon=19.7492):
@@ -91,25 +139,44 @@ def run_briefing():
         }
     ]
 
+    worst_weight = -1
+    embed_color = NATO_LEVELS["BLUE"][2]
+
     for code, name in BASES:
         raw = metars.get(code, "Nincs elérhető friss METAR adat.")
+        state_key, details = evaluate_nato_state(raw)
+        weight, label, hex_color = NATO_LEVELS[state_key]
+
+        if weight > worst_weight:
+            worst_weight = weight
+            embed_color = hex_color
+
         qnh_match = re.search(r"\bQ(\d{4})\b", raw)
         qnh_str = f"QNH **{qnh_match.group(1)} hPa**" if qnh_match else "QNH N/A"
+
         fields.append(
             {
-                "name": f"🛫 {code} — {name} ({qnh_str})",
-                "value": f"```{raw}```",
+                "name": f"🛫 {code} — {name} | {label}",
+                "value": f"**{qnh_str}** • {details}\n```{raw}```",
                 "inline": False,
             }
         )
 
+    fields.append(
+        {
+            "name": "🎨 NATO Színkód Jelmagyarázat",
+            "value": "🔵 `≥8km / 2500ft` • ⚪ `≥5km / 1500ft` • 🟢 `≥3.7km / 700ft` • 🟡 `≥1.6km / 300ft` • 🟠 `≥800m / 200ft` • 🔴 `<800m / 200ft`",
+            "inline": False,
+        }
+    )
+
     embed = {
         "title": f"📋 vHUF MŰVELETI ÉS IDŐJÁRÁS-JELENTÉS ({today_str})",
-        "description": "Élő repülőtéri időjárási adatok (METAR) a kiképzési és műveleti repülések tervezéséhez.",
-        "color": 0x1F8B4C,
+        "description": "Élő repülőtéri időjárási adatok (METAR) és NATO színkód besorolás.",
+        "color": embed_color,
         "fields": fields,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "footer": {"text": "vHUF Operations Command • Frissítve"},
+        "footer": {"text": "vHUF Operations Command • NATO Color State Aktív"},
     }
 
     payload = {"embeds": [embed]}
@@ -118,13 +185,13 @@ def run_briefing():
     if msg_id:
         resp = requests.patch(f"{WEBHOOK_URL}/messages/{msg_id}", json=payload, timeout=10)
         if resp.status_code == 200:
-            print("Időjárás-jelentés sikeresen frissítve.")
+            print("NATO színkódos időjárás-jelentés frissítve.")
             return
 
     resp = requests.post(f"{WEBHOOK_URL}?wait=true", json=payload, timeout=10)
     resp.raise_for_status()
     save_message_id(resp.json().get("id"))
-    print("Új időjárás-jelentés létrehozva és elmentve.")
+    print("Új NATO színkódos időjárás-jelentés létrehozva.")
 
 
 if __name__ == "__main__":
