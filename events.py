@@ -44,12 +44,12 @@ def is_relevant_event(event):
     return any(kw in text for kw in WATCHED_KEYWORDS)
 
 
-def fetch_upcoming_week_events(now):
+def fetch_upcoming_month_events(now):
     resp = requests.get(VATSIM_EVENTS_URL, timeout=15)
     resp.raise_for_status()
     raw_events = resp.json().get("data", [])
 
-    one_week_later = now + timedelta(days=7)
+    one_month_later = now + timedelta(days=30)
     filtered = []
 
     for ev in raw_events:
@@ -59,8 +59,8 @@ def fetch_upcoming_week_events(now):
         except Exception:
             continue
 
-        # Csak a még nem lejárt, és legfeljebb 7 napon belül kezdődő események
-        if end_dt <= now or start_dt > one_week_later:
+        # Csak a még nem lejárt, és legfeljebb 30 napon (1 hónapon) belül kezdődő események
+        if end_dt <= now or start_dt > one_month_later:
             continue
 
         if not is_relevant_event(ev):
@@ -75,11 +75,12 @@ def fetch_upcoming_week_events(now):
 
 
 def build_embed(events, now):
-    end_range = (now + timedelta(days=7)).strftime("%Y.%m.%d.")
+    end_range = (now + timedelta(days=30)).strftime("%Y.%m.%d.")
     start_range = now.strftime("%Y.%m.%d.")
 
     fields = []
-    for ev in events[:15]:
+    # Discord limit miatt max 20 esemény jelenik meg egy embedben
+    for ev in events[:20]:
         start_ts = int(ev["_start_dt"].timestamp())
         end_ts = int(ev["_end_dt"].timestamp())
         airports = ", ".join(a.get("icao", "") for a in ev.get("airports", []) if a.get("icao"))
@@ -97,11 +98,11 @@ def build_embed(events, now):
 
     return {
         "title": f"📅 KÖZELGŐ VATSIM ESEMÉNYEK ({start_range} – {end_range})",
-        "description": "Az elkövetkező 7 nap releváns eseményei. Új lista az utolsó esemény lejárta után érkezik.",
+        "description": "Az elkövetkező 30 nap releváns eseményei. Új lista az utolsó esemény lejárta után érkezik.",
         "color": 0x3498DB,
         "fields": fields,
         "timestamp": now.isoformat(),
-        "footer": {"text": "vHUF Operations • 7 napos eseményfigyelő"},
+        "footer": {"text": "vHUF Operations • 30 napos eseményfigyelő"},
     }
 
 
@@ -122,7 +123,7 @@ def run_events():
         except Exception:
             last_end_dt = None
 
-    events = fetch_upcoming_week_events(now)
+    events = fetch_upcoming_month_events(now)
 
     # Ellenőrzés: lejárt-e már a korábban beküldött lista utolsó eseménye?
     batch_expired = (last_end_dt is None) or (now >= last_end_dt)
@@ -140,11 +141,11 @@ def run_events():
 
     # Ha ide jutunk, az előző lista utolsó eseménye is lejárt!
     if not events:
-        print("Az előző lista lejárt, de a következő 7 napban nincs új esemény.")
+        print("Az előző lista lejárt, de a következő 30 napban nincs új esemény.")
         save_state({"message_id": None, "last_event_end": None})
         return
 
-    # Új 7 napos lista beküldése új üzenetként
+    # Új 30 napos lista beküldése új üzenetként
     payload = {"embeds": [build_embed(events, now)]}
     resp = requests.post(f"{WEBHOOK_URL}?wait=true", json=payload, timeout=10)
     resp.raise_for_status()
@@ -156,7 +157,7 @@ def run_events():
         "message_id": new_msg_id,
         "last_event_end": new_last_end,
     })
-    print(f"Új 7 napos eseménylista beküldve ({len(events)} esemény). Lejárat: {new_last_end}")
+    print(f"Új 30 napos eseménylista beküldve ({len(events)} esemény). Lejárat: {new_last_end}")
 
 
 if __name__ == "__main__":
