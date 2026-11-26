@@ -1,8 +1,8 @@
-name: vHUF VATSIM Event Watcher
+name: vHUF VATSIM Events
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '0 */3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,13 +17,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install requests
-      - name: Eventek lekérdezése
+      - name: Közelgő események ellenőrzése
         env:
-          DISCORD_EVENTS_WEBHOOK_URL: ${{ secrets.DISCORD_EVENTS_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python events.py
-      - name: Állapot mentése
+      - name: Esemény állapot mentése
         run: |
           git config --local user.email "radar@vhuf.hu"
-          git config --local user.name "vHUF Event Bot"
+          git config --local user.name "vHUF Events Bot"
           git add events_state.json
           git diff --quiet && git diff --staged --quiet || (git commit -m "Update events state" && git push)
