@@ -11,7 +11,6 @@ STATE_FILE = "briefing_state.json"
 BASES = [
     ("LHKE", "Kecskemét Repülőbázis"),
     ("LHPA", "Pápa Bázisrepülőtér"),
-    ("LHSK", "Szolnok Helikopter Bázis"),
     ("LHBP", "Budapest Liszt Ferenc"),
 ]
 
