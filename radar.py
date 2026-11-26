@@ -11,12 +11,11 @@ MONITORED_STATIONS = [
     ("LHCC_CTR", "Budapest Control"),
     ("LHKE_TWR", "Kecskemét Tower"),
     ("LHPA_TWR", "Pápa Tower"),
-    ("LHSK_TWR", "Szolnok Tower"),
     ("LHBP_APP", "Budapest Approach"),
     ("LHBP_TWR", "Budapest Tower"),
 ]
 
-WATCHED_ATC_PREFIXES = ("LHCC_", "LHKE_", "LHPA_", "LHSK_", "LHBP_APP", "LHBP_TWR")
+WATCHED_ATC_PREFIXES = ("LHCC_", "LHKE_", "LHPA_", "LHBP_APP", "LHBP_TWR")
 WATCHED_CALLSIGN_PREFIXES = ("PUMA", "HUNAF", "VHUF", "GRIPEN")
 
 
